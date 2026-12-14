@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: finguard-config
+  namespace: finguard-system
+  labels:
+    app.kubernetes.io/name: finguard-agent-guard
+data:
+  APP_NAME: "FinGov-Agent Guard"
+  OLLAMA_BASE_URL: "http://ollama-service.finguard-system.svc.cluster.local:11434/v1"
+  OLLAMA_NATIVE_URL: "http://ollama-service.finguard-system.svc.cluster.local:11434"
+  LOCAL_LLM_MODEL: "qwen3:30b-a3b"
+  EMBEDDING_MODEL: "bge-m3"
+  EMBEDDING_DIM: "1024"
+  GUARD_DEFAULT_ENABLED: "true"
+  L2_INJECTION_ENABLED: "false"
+  QDRANT_PATH: "/app/data/qdrant"
+  AUDIT_DB_PATH: "/app/data/audit/audit.db"
+  SAMPLE_DOCS_DIR: "/app/data/sample_docs"
+  AUTO_INGEST_ON_STARTUP: "true"

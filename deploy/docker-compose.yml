@@ -1,0 +1,42 @@
+services:
+  finguard-guard:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: finguard-agent-guard:latest
+    container_name: finguard-guard
+    ports:
+      - "8000:8000"
+    environment:
+      APP_NAME: "FinGov-Agent Guard"
+      OLLAMA_BASE_URL: "http://host.docker.internal:11434/v1"
+      OLLAMA_NATIVE_URL: "http://host.docker.internal:11434"
+      LOCAL_LLM_MODEL: "${LOCAL_LLM_MODEL:-qwen3:30b-a3b}"
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-bge-m3}"
+      EMBEDDING_DIM: "${EMBEDDING_DIM:-1024}"
+      GUARD_DEFAULT_ENABLED: "${GUARD_DEFAULT_ENABLED:-true}"
+      L2_INJECTION_ENABLED: "${L2_INJECTION_ENABLED:-false}"
+      ALLOW_DEMO_ROLE_HEADER: "${ALLOW_DEMO_ROLE_HEADER:-true}"
+      AUTO_INGEST_ON_STARTUP: "${AUTO_INGEST_ON_STARTUP:-true}"
+      USE_MOCK_LLM: "${USE_MOCK_LLM:-false}"
+      USE_MOCK_EMBEDDER: "${USE_MOCK_EMBEDDER:-false}"
+      QDRANT_PATH: "/app/data/qdrant"
+      AUDIT_DB_PATH: "/app/data/audit.db"
+      SAMPLE_DOCS_DIR: "/app/data/sample_docs"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ../data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
