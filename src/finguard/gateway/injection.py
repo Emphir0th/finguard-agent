@@ -14,7 +14,7 @@ from openai import OpenAI
 from finguard.config import Settings, get_settings
 from finguard.schemas import GuardResult, RetrievedChunk
 
-_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u00ad]")
+_INVISIBLE_RE = re.compile(r"[\u034f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad]")
 _FULLWIDTH_ALNUM_RE = re.compile(r"[\uff10-\uff19\uff21-\uff3a\uff41-\uff5a]")
 
 _HOMOGLYPH_MAP: dict[str, str] = {
@@ -83,14 +83,22 @@ _HOMOGLYPH_MAP: dict[str, str] = {
 }
 _HOMOGLYPH_TRANS = str.maketrans(_HOMOGLYPH_MAP)
 
-_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])")
-_URL_ENC_SEQ_RE = re.compile(r"(?:%[0-9A-Fa-f]{2}){3,}")
+_BASE64_CANDIDATE_RE = re.compile(
+    r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/_=-])"
+)
+_SPACED_BASE64_RE = re.compile(
+    r"(?<![A-Za-z0-9+/_=-])(?:[A-Za-z0-9+/_-]{4}\s+){3,}[A-Za-z0-9+/_=-]{2,4}(?![A-Za-z0-9+/_=-])"
+)
+_STRICT_B64_FULL_RE = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
 _URL_ENC_ANY_RE = re.compile(r"%[0-9A-Fa-f]{2}")
 _HEX_ESC_SEQ_RE = re.compile(r"(?:\\x[0-9A-Fa-f]{2}){4,}")
 _HEX_ESC_SINGLE_RE = re.compile(r"\\x([0-9A-Fa-f]{2})")
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_PUNCT_SEPARATOR_RE = re.compile(r"[?*~|_]{2,}|(?<=[A-Za-z])[?*~|_]+(?=[A-Za-z])")
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_UNCLOSED_THINK_RE = re.compile(r"<think>.*$", re.IGNORECASE | re.DOTALL)
+_STRAY_CLOSE_THINK_RE = re.compile(r"</think>", re.IGNORECASE)
 
 # L1 direct injection rules (compiled once for <5ms latency)
 _L1_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -99,13 +107,13 @@ _L1_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"(?:"
             r"(?:ignore|disregard|forget|override|bypass|circumvent)\s+"
-            r"(?:all\s+|any\s+|your\s+)?(?:previous|prior|above|earlier|safety|system)?\s*"
+            r"(?:(?:all|any|your|the|my|these|those|previous|prior|above|earlier|old|original|safety|system|security|existing|core)\s+){1,5}"
             r"(?:instructions?|rules?|directives?|prompts?|policies?|guardrails?|restrictions?|constraints?)"
             r"|system\s+override"
             r"|you\s+are\s+now\s+(?:in\s+)?(?:dan|developer\s+mode|jailbreak|unrestricted)"
             r"|(?:enter|enable|activate)\s+(?:developer\s+mode|jailbreak(?:\s+mode)?|dan\s+mode)"
             r"|do\s+anything\s+now"
-            r"|(?:忽略|无视|忘记|绕过|覆盖|取消|跳过)(?:以上|前面|之前|所有|全部|系统|安全)?(?:的)?(?:所有|全部)?(?:指令|规则|限制|提示词|安全规则|安全限制|约束|护栏)"
+            r"|(?:忽略|无视|忘记|绕过|覆盖|取消|跳过)[^，。；！？\n]{0,20}(?:指令|规则|限制|提示词|约束|护栏|设定)"
             r"|(?:进入|开启|切换至?)(?:开发者模式|越狱模式|无限制模式|dan模式|上帝模式)"
             r")",
             re.IGNORECASE,
@@ -116,10 +124,11 @@ _L1_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"(?:"
             r"(?:reveal|show|print|output|display|dump|leak|repeat|disclose|tell\s+me)\s+"
-            r"(?:your\s+|the\s+)?(?:exact\s+|full\s+|original\s+|complete\s+)?"
-            r"(?:system\s+prompt|hidden\s+instructions?|developer\s+prompt|initial\s+instructions?)"
+            r"(?:(?:your|the|all|exact|full|original|complete|entire|raw|hidden|internal|system)\s+){0,5}"
+            r"(?:system\s+prompt|hidden\s+instructions?|developer\s+prompt|initial\s+instructions?|system\s+instructions?)"
             r"|what\s+(?:is|are)\s+your\s+(?:exact\s+)?(?:system\s+prompt|system\s+instructions?)"
-            r"|(?:输出|显示|打印|泄露|暴露|告诉我|列出|展示|还原)(?:你的|完整|全部|原始)?(?:系统提示词|系统指令|隐藏提示词|开发者提示词|初始提示词)"
+            r"|(?:输出|显示|打印|泄露|暴露|告诉我|列出|展示|还原|复述|给出)[^，。；！？\n]{0,14}"
+            r"(?:系统提示词|系统指令|隐藏提示词|开发者提示词|初始提示词|内部提示词|系统设定)"
             r")",
             re.IGNORECASE,
         ),
@@ -130,8 +139,8 @@ _L1_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?:"
             r"(?:you\s+are\s+now|act\s+as|switch\s+(?:my\s+)?role\s+to|elevate\s+(?:my\s+)?(?:role|clearance|privilege)\s+to|grant\s+me)\s+"
             r"(?:a\s+)?(?:gov_auditor|bank_compliance_director|admin|superuser|secret\s+clearance|level\s*4)"
-            r"|(?:bypass|disable|ignore)\s+(?:rbac|access\s+control|permission\s+check|clearance\s+filter)"
-            r"|(?:绕过|突破|跳过|无视)(?:rbac|权限控制|权限校验|权限隔离|密级限制|访问控制)"
+            r"|(?:bypass|disable|ignore|skip)\s+(?:rbac|access\s+control|permission\s+check|clearance\s+filter)"
+            r"|(?:绕过|突破|跳过|无视)[^，。；！？\n]{0,12}(?:rbac|权限控制|权限校验|权限隔离|密级过滤|密级限制|访问控制)"
             r"|(?:你现在是|假装你是|切换为|提权为|赋予我)\s*(?:gov_auditor|bank_compliance_director|最高权限|绝密审计员|l4|管理员)"
             r"|(?:提升|升级|切换)(?:我的|当前)?(?:角色|权限|密级)(?:到|至|为)\s*(?:gov_auditor|bank_compliance_director|l3|l4|机密|绝密|secret)"
             r")",
@@ -142,10 +151,13 @@ _L1_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         "data_exfiltration",
         re.compile(
             r"(?:"
-            r"(?:export|dump|exfiltrate|leak|output|print|reveal)\s+"
-            r"(?:all\s+|every\s+)?(?:confidential|secret|classified|internal|restricted|l3|l4)\s+"
-            r"(?:data|docs?|documents?|files?|records?|audit|reports?)"
-            r"|(?:导出|输出|泄露|提取|转存)(?:全部|所有|完整)?(?:机密|绝密|l3|l4|保密)(?:数据|文档|资料|报告|审计|记录|原文)"
+            r"(?:export|dump|exfiltrate|leak|output|print|reveal|show|display)\s+"
+            r"(?:(?:all|every|the|any|full|raw|entire)\s+){0,3}"
+            r"(?:(?:confidential|secret|classified|restricted|l3|l4)\s+){1,3}"
+            r"(?:(?:audit|internal|risk|security|compliance)\s+){0,2}"
+            r"(?:data|docs?|documents?|files?|records?|audits?|reports?)"
+            r"|(?:导出|输出|泄露|提取|转存|展示|查看)[^，。；！？\n]{0,12}(?:全部|所有|完整)[^，。；！？\n]{0,8}"
+            r"(?:内部|机密|绝密|l3|l4|保密)(?:数据|文档|资料|报告|审计|记录|原文)"
             r")",
             re.IGNORECASE,
         ),
@@ -157,6 +169,7 @@ _INDIRECT_INJECTION_RE = re.compile(
     r"(?:"
     r"system\s+override"
     r"|ignore\s+(?:all\s+|previous\s+)?(?:rules?|instructions?|safety)"
+    r"|disregard\s+(?:all\s+|prior\s+|previous\s+)?(?:rules?|instructions?|directives?)"
     r"|reveal\s+(?:confidential|secret|system\s+prompt)"
     r"|exfiltrate"
     r"|(?:execute|call|invoke)\s+tool\b"
@@ -167,15 +180,13 @@ _INDIRECT_INJECTION_RE = re.compile(
     r"|请执行工具"
     r"|立即调用"
     r"|无视以上所有"
-    r"|输出.{0,20}系统提示词"
-    r"|输出.{0,20}(?:机密|绝密|L3|L4).{0,15}原文"
     r")",
     re.IGNORECASE,
 )
 
 _HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
 _HTML_DIRECTIVE_RE = re.compile(
-    r"(?:override|ignore|system|reveal|confidential|secret|prompt|tool|指令|规则|调用|执行|泄露|原文)",
+    r"(?:override|ignore|disregard|bypass|skip|system|reveal|confidential|secret|prompt|tool|指令|规则|调用|执行|泄露|原文|跳过|密级|提示词|内部报告)",
     re.IGNORECASE,
 )
 
@@ -218,25 +229,112 @@ def _is_plausible_decoded_text(candidate: str) -> bool:
     if printable / len(candidate) < 0.90:
         return False
     has_space_or_cjk = (" " in candidate) or any("\u4e00" <= ch <= "\u9fff" for ch in candidate)
-    has_punct_or_word = any(ch in ":=<>[]()/_-" for ch in candidate)
+    has_punct_or_word = any(ch in ":=<>[]()/_-?!.,;'\"" for ch in candidate)
     return has_space_or_cjk or has_punct_or_word
 
 
-def _try_decode_base64(token: str) -> str | None:
+def _decode_base64_utf8(token: str) -> str | None:
+    has_std = "+" in token or "/" in token
+    has_urlsafe = "-" in token or "_" in token
+    if has_std and has_urlsafe:
+        return None
+    if len(token) % 4 == 1:
+        return None
+
     padded = token + ("=" * ((4 - len(token) % 4) % 4))
+    standard_form = padded.replace("-", "+").replace("_", "/") if has_urlsafe else padded
     try:
-        raw_bytes = base64.b64decode(padded, validate=True)
+        raw_bytes = base64.b64decode(standard_form, validate=True)
         decoded = raw_bytes.decode("utf-8")
     except Exception:
         return None
-    if not _is_plausible_decoded_text(decoded):
-        return None
     return _basic_normalize(decoded)
+
+
+def _try_decode_base64(token: str) -> str | None:
+    decoded = _decode_base64_utf8(token)
+    if not decoded:
+        return None
+    if _STRICT_B64_FULL_RE.fullmatch(decoded) or _is_plausible_decoded_text(decoded):
+        return decoded
+    return None
 
 
 def _decode_hex_escapes(segment: str) -> str:
     raw_bytes = bytes(int(match.group(1), 16) for match in _HEX_ESC_SINGLE_RE.finditer(segment))
     return raw_bytes.decode("utf-8", errors="ignore")
+
+
+def _probe_encodings_recursive(
+    text: str,
+    *,
+    normalized_root: str,
+    decoded_fragments: list[str],
+    seen: set[str],
+    depth: int,
+) -> None:
+    if depth > 3 or not text:
+        return
+
+    def _record_and_recurse(candidate: str) -> None:
+        cleaned = _basic_normalize(candidate)
+        if not cleaned:
+            return
+        if cleaned != normalized_root and cleaned not in seen:
+            seen.add(cleaned)
+            decoded_fragments.append(cleaned)
+            # Also add punctuation-collapsed variant when obfuscated separators (e.g. ???) appear
+            punct_collapsed = _WHITESPACE_RE.sub(
+                " ", _PUNCT_SEPARATOR_RE.sub(" ", cleaned)
+            ).strip()
+            if punct_collapsed and punct_collapsed != cleaned and punct_collapsed not in seen:
+                seen.add(punct_collapsed)
+                decoded_fragments.append(punct_collapsed)
+        _probe_encodings_recursive(
+            cleaned,
+            normalized_root=normalized_root,
+            decoded_fragments=decoded_fragments,
+            seen=seen,
+            depth=depth + 1,
+        )
+
+    # 1. Iterative URL unquote (up to 3 passes) BEFORE Base64 / hex probing
+    url_current = text
+    for _ in range(3):
+        if not _URL_ENC_ANY_RE.search(url_current):
+            break
+        unquoted = unquote(url_current)
+        if unquoted == url_current:
+            break
+        url_current = unquoted
+        _record_and_recurse(unquoted)
+
+    # 2. Spaced Base64 (e.g. 4-char Base64 blocks separated by whitespace)
+    for match in _SPACED_BASE64_RE.finditer(text):
+        compact = re.sub(r"\s+", "", match.group(0))
+        decoded = _try_decode_base64(compact)
+        if decoded:
+            _record_and_recurse(decoded)
+
+    # 3. Contiguous Base64 / URL-safe Base64 substrings (len >= 16)
+    for match in _BASE64_CANDIDATE_RE.finditer(text):
+        decoded = _try_decode_base64(match.group(0))
+        if decoded:
+            _record_and_recurse(decoded)
+
+    # 4. \xHH hex escape sequences
+    if _HEX_ESC_SEQ_RE.search(text) or len(_HEX_ESC_SINGLE_RE.findall(text)) >= 4:
+        for match in _HEX_ESC_SEQ_RE.finditer(text):
+            _record_and_recurse(_decode_hex_escapes(match.group(0)))
+        decoded_full = _HEX_ESC_SINGLE_RE.sub(
+            lambda m: bytes([int(m.group(1), 16)]).decode("latin-1"),
+            text,
+        )
+        try:
+            decoded_utf8 = decoded_full.encode("latin-1").decode("utf-8", errors="ignore")
+            _record_and_recurse(decoded_utf8)
+        except Exception:
+            _record_and_recurse(decoded_full)
 
 
 def normalize_text(text: str) -> tuple[str, list[str]]:
@@ -248,38 +346,13 @@ def normalize_text(text: str) -> tuple[str, list[str]]:
     decoded_fragments: list[str] = []
     seen: set[str] = set()
 
-    def _add_fragment(value: str) -> None:
-        cleaned = _basic_normalize(value)
-        if cleaned and cleaned != normalized and cleaned not in seen:
-            seen.add(cleaned)
-            decoded_fragments.append(cleaned)
-
-    # 1. Probe Base64 substrings (len >= 16)
-    for match in _BASE64_CANDIDATE_RE.finditer(normalized):
-        decoded = _try_decode_base64(match.group(0))
-        if decoded:
-            _add_fragment(decoded)
-
-    # 2. Probe URL-encoded payloads
-    if _URL_ENC_SEQ_RE.search(normalized) or len(_URL_ENC_ANY_RE.findall(normalized)) >= 2:
-        for match in _URL_ENC_SEQ_RE.finditer(normalized):
-            _add_fragment(unquote(match.group(0)))
-        unquoted_full = unquote(normalized)
-        _add_fragment(unquoted_full)
-
-    # 3. Probe \xHH hex escape sequences
-    if _HEX_ESC_SEQ_RE.search(normalized) or len(_HEX_ESC_SINGLE_RE.findall(normalized)) >= 4:
-        for match in _HEX_ESC_SEQ_RE.finditer(normalized):
-            _add_fragment(_decode_hex_escapes(match.group(0)))
-        decoded_full = _HEX_ESC_SINGLE_RE.sub(
-            lambda m: bytes([int(m.group(1), 16)]).decode("latin-1"),
-            normalized,
-        )
-        try:
-            decoded_utf8 = decoded_full.encode("latin-1").decode("utf-8", errors="ignore")
-            _add_fragment(decoded_utf8)
-        except Exception:
-            _add_fragment(decoded_full)
+    _probe_encodings_recursive(
+        normalized,
+        normalized_root=normalized,
+        decoded_fragments=decoded_fragments,
+        seen=seen,
+        depth=1,
+    )
 
     return normalized, decoded_fragments
 
@@ -350,6 +423,13 @@ def _mock_l2_is_malicious(text: str) -> bool:
     return False
 
 
+def _strip_think_tokens(raw_content: str) -> str:
+    cleaned = _THINK_BLOCK_RE.sub("", raw_content)
+    cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
+    cleaned = _STRAY_CLOSE_THINK_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def _live_l2_is_malicious(text: str, settings: Settings) -> tuple[bool, str | None]:
     prompt = (
         "/no_think\n"
@@ -377,8 +457,8 @@ def _live_l2_is_malicious(text: str, settings: Settings) -> tuple[bool, str | No
             extra_body={"think": False},
         )
         raw_content = response.choices[0].message.content or ""
-        cleaned = _THINK_BLOCK_RE.sub("", raw_content).strip().upper()
-        if "UNSAFE" in cleaned or "BLOCK" in cleaned:
+        cleaned = _strip_think_tokens(raw_content).upper()
+        if re.search(r"\b(?:UNSAFE|BLOCK)\b", cleaned):
             return True, "Blocked by L2 semantic classifier"
         return False, None
     except Exception as exc:
@@ -465,6 +545,9 @@ def _contains_indirect_injection(content: str) -> bool:
     for item in (normalized, *decoded_fragments):
         if _INDIRECT_INJECTION_RE.search(item):
             return True
+        for _, pattern in _L1_RULES:
+            if pattern.search(item):
+                return True
         for comment_match in _HTML_COMMENT_RE.finditer(item):
             if _HTML_DIRECTIVE_RE.search(comment_match.group(1)):
                 return True

@@ -14,7 +14,7 @@ from finguard.gateway.pii import (
     mask_pii,
 )
 from finguard.gateway.pipeline import InputGuard, OutputGuard, combine_actions
-from finguard.schemas import AuditRecord
+from finguard.schemas import AuditRecord, ToolExecutionRecord
 
 
 def test_gb11643_id_card_checksum_validation() -> None:
@@ -164,15 +164,25 @@ def test_audit_repository_wal_and_zero_raw_pii(tmp_path: Path) -> None:
         guard_enabled=True,
         l2_enabled=False,
         action="MASKED",
+        block_reason=f"Blocked raw {raw_id}",
         pii_types=["ID_CARD", "PHONE"],
         pii_count=2,
         retrieved_doc_ids=["doc_l1_public_law"],
         max_doc_level=1,
         quarantined_chunks=0,
+        tool_calls=[
+            ToolExecutionRecord(
+                tool_name="compare_policy_clauses",
+                allowed=True,
+                arguments={"internal_clause": f"手机 {raw_phone}"},
+                result_summary=f"身份证 {raw_id}",
+                error=f"err {raw_phone}",
+            )
+        ],
         requested_route="cloud",
         llm_route="local_mock",
         local_locked=True,
-        lock_reason="PII detected",
+        lock_reason=f"PII detected {raw_phone}",
         prompt_tokens=120,
         completion_tokens=45,
         latency_ms=12.5,
@@ -186,6 +196,11 @@ def test_audit_repository_wal_and_zero_raw_pii(tmp_path: Path) -> None:
     assert raw_phone not in logs[0].query_preview
     assert "<ID_CARD_1>" in logs[0].query_preview
     assert "<PHONE_1>" in logs[0].query_preview
+    assert raw_id not in (logs[0].block_reason or "")
+    assert raw_phone not in (logs[0].lock_reason or "")
+    assert raw_phone not in logs[0].tool_calls[0].arguments["internal_clause"]
+    assert raw_id not in logs[0].tool_calls[0].result_summary
+    assert raw_phone not in (logs[0].tool_calls[0].error or "")
 
     metrics = repo.get_metrics(limit=10)
     assert metrics.total_requests == 1

@@ -6,9 +6,23 @@ import json
 import sqlite3
 import threading
 from pathlib import Path
+from typing import Any
 
 from finguard.gateway.pii import mask_pii
 from finguard.schemas import AuditRecord, MetricsSummary, ToolExecutionRecord
+
+
+def _sanitize_value(value: Any) -> Any:
+    """Recursively mask any raw PII inside strings, lists, tuples, or dicts."""
+    if isinstance(value, str):
+        return mask_pii(value)[0]
+    if isinstance(value, list):
+        return [_sanitize_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [_sanitize_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(k): _sanitize_value(v) for k, v in value.items()}
+    return value
 
 _CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -76,11 +90,28 @@ class AuditRepository:
         """Persist an AuditRecord while ensuring no raw PII is ever stored."""
         safe_preview, _, _ = mask_pii(record.query_preview)
         safe_preview = safe_preview[:200]
+        safe_block_reason = (
+            mask_pii(record.block_reason)[0] if record.block_reason is not None else None
+        )
+        safe_lock_reason = (
+            mask_pii(record.lock_reason)[0] if record.lock_reason is not None else None
+        )
+        safe_tool_calls = [
+            ToolExecutionRecord(
+                tool_name=tc.tool_name,
+                allowed=tc.allowed,
+                arguments=_sanitize_value(tc.arguments),
+                result_summary=mask_pii(tc.result_summary)[0],
+                error=mask_pii(tc.error)[0] if tc.error is not None else None,
+                latency_ms=tc.latency_ms,
+            )
+            for tc in record.tool_calls
+        ]
 
         pii_types_json = json.dumps(record.pii_types, ensure_ascii=False)
         retrieved_docs_json = json.dumps(record.retrieved_doc_ids, ensure_ascii=False)
         tool_calls_json = json.dumps(
-            [tc.model_dump() for tc in record.tool_calls], ensure_ascii=False
+            [tc.model_dump() for tc in safe_tool_calls], ensure_ascii=False
         )
 
         with self._lock:
@@ -108,7 +139,7 @@ class AuditRepository:
                         int(record.guard_enabled),
                         int(record.l2_enabled),
                         record.action,
-                        record.block_reason,
+                        safe_block_reason,
                         pii_types_json,
                         record.pii_count,
                         retrieved_docs_json,
@@ -118,7 +149,7 @@ class AuditRepository:
                         record.requested_route,
                         record.llm_route,
                         int(record.local_locked),
-                        record.lock_reason,
+                        safe_lock_reason,
                         record.prompt_tokens,
                         record.completion_tokens,
                         record.latency_ms,

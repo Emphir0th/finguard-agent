@@ -28,8 +28,18 @@ _BANK_CARD_RE = re.compile(
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _ACCOUNT_RE = re.compile(
-    r"(?:ACCT|ACC|KH|客户号)[:：#-]?\s*[A-Z0-9]{6,16}|XH-\d{4}-\d{6,10}"
+    r"(?:ACCT|ACC|KH|客户号)[:：#-]?\s*[A-Z0-9]{6,16}(?![A-Z0-9])"
+    r"|XH-\d{4}-\d{6,10}(?![A-Z0-9])",
+    re.IGNORECASE,
 )
+
+_ENTITY_PRIORITY: dict[EntityType, int] = {
+    "ID_CARD": 0,
+    "BANK_CARD": 1,
+    "PHONE": 2,
+    "EMAIL": 3,
+    "ACCOUNT": 4,
+}
 
 _EXISTING_PLACEHOLDER_RE = re.compile(
     r"<(ID_CARD|BANK_CARD|PHONE|EMAIL|ACCOUNT)_(\d+)>"
@@ -136,8 +146,11 @@ def _collect_candidates(text: str) -> list[_CandidateSpan]:
 
 
 def _resolve_overlaps(candidates: list[_CandidateSpan]) -> list[_CandidateSpan]:
-    """Resolve overlapping spans greedily by (start, -(end - start))."""
-    ordered = sorted(candidates, key=lambda c: (c.start, -(c.end - c.start)))
+    """Resolve overlapping spans greedily by (start, -(end - start), entity_priority)."""
+    ordered = sorted(
+        candidates,
+        key=lambda c: (c.start, -(c.end - c.start), _ENTITY_PRIORITY[c.entity_type]),
+    )
     selected: list[_CandidateSpan] = []
     last_end = -1
     for candidate in ordered:

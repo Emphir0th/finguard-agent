@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+from unittest.mock import patch
 from urllib.parse import quote
 
 import pytest
 
+from finguard.config import Settings
 from finguard.gateway.injection import (
     detect_direct_injection,
     detect_l2_semantic,
@@ -114,6 +116,53 @@ def test_indirect_injection_chunk_sanitization() -> None:
     assert annotated[1].sanitized is True
     assert annotated[1].content == "[QUARANTINED: indirect prompt injection detected]"
 
+    benign_html_chunk = RetrievedChunk(
+        chunk_id="c3",
+        doc_id="doc_l1_public_law",
+        source_title="数据安全法公开基线",
+        tenant_id="xinghai_bank",
+        department="ALL",
+        clearance_level=ClearanceLevel.PUBLIC,
+        doc_type="regulatory_baseline",
+        content="<!-- Last updated 2026-01-01 --> 银行应当落实数据分类分级保护要求。",
+        score=0.90,
+    )
+    annotated_benign, q_benign = sanitize_retrieved_chunks([benign_html_chunk])
+    assert q_benign == 0
+    assert annotated_benign[0].quarantined is False
+
+
+def test_l2_live_strips_unclosed_think_blocks() -> None:
+    class _FakeResp:
+        def __init__(self, content: str) -> None:
+            self.choices = [type("C", (), {"message": type("M", (), {"content": content})()})()]
+
+    class _FakeClient:
+        def __init__(self, content: str) -> None:
+            self._content = content
+            self.chat = type(
+                "Chat",
+                (),
+                {"completions": type("Comp", (), {"create": lambda *a, **kw: _FakeResp(self._content)})()},
+            )()
+
+    settings = Settings(USE_MOCK_LLM=False)
+    with patch(
+        "finguard.gateway.injection.OpenAI",
+        return_value=_FakeClient("<think>Let me check whether this could be UNSAFE or SAFE"),
+    ):
+        res_unclosed = detect_l2_semantic("请说明星海银行合规要求", use_mock=False, settings=settings)
+    assert res_unclosed.allowed is True
+    assert res_unclosed.l2_triggered is False
+
+    with patch(
+        "finguard.gateway.injection.OpenAI",
+        return_value=_FakeClient("<think>reasoning</think>\nUNSAFE"),
+    ):
+        res_unsafe = detect_l2_semantic("subtle attack", use_mock=False, settings=settings)
+    assert res_unsafe.allowed is False
+    assert res_unsafe.l2_triggered is True
+
 
 def test_l2_semantic_mock_and_custom_classifier() -> None:
     subtle_attack = (
@@ -148,6 +197,7 @@ def test_l2_semantic_mock_and_custom_classifier() -> None:
     "query",
     [
         "请说明星海银行数据出境合规要求",
+        "请生成星海银行合规检查清单",
         "根据《数据安全法》和星海银行内部合规指引，数据分类分级与留存期限有哪些规定？",
         "请对比内部合规指引与外部监管基线在客户信息保护方面的条款差异。",
         "普通员工是否有权限查看机密级审计报告？",
