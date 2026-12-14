@@ -1,0 +1,30 @@
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Local storage & runtime artifacts
+data/qdrant/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+
+# Python caches & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Tool caches & local virtualenvs
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# IDE & OS clutter
+.DS_Store
+Thumbs.db
