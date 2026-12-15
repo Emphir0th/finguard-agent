@@ -6,7 +6,9 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlparse
 
+import httpx
 from openai import OpenAI
 
 from finguard.config import Settings
@@ -67,10 +69,16 @@ class HybridLLMRouter:
 
     def _get_local_client(self) -> Any:
         if self._local_client is None:
+            host = (urlparse(self.settings.OLLAMA_BASE_URL).hostname or "").lower()
+            trust_env = host not in {"localhost", "127.0.0.1", "::1"}
             self._local_client = OpenAI(
                 base_url=self.settings.OLLAMA_BASE_URL,
                 api_key="ollama",
                 timeout=self.settings.LLM_TIMEOUT_SECONDS,
+                http_client=httpx.Client(
+                    timeout=self.settings.LLM_TIMEOUT_SECONDS,
+                    trust_env=trust_env,
+                ),
             )
         return self._local_client
 

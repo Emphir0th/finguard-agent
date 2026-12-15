@@ -5,9 +5,12 @@
 [![Qdrant](https://img.shields.io/badge/Qdrant-Pre--Retrieval%20RBAC-DC244C)](https://qdrant.tech/)
 [![Ollama](https://img.shields.io/badge/Ollama-qwen3%3A30b--a3b%20%7C%20bge--m3-000000)](https://ollama.com/)
 [![MCP](https://img.shields.io/badge/FastMCP-Same--Source%20RBAC-4B32C3)](https://modelcontextprotocol.io/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 **Enterprise Financial & Government AI Agent Security and Compliance Gateway**  
 **金融与政务企业级 AI Agent 安全合规网关**
+
+![FinGov-Agent Guard Bilingual Security Console](docs/assets/console_preview.png)
 
 ---
 
@@ -84,20 +87,22 @@ flowchart TB
 
 ### Option A: Local Python + Ollama (Recommended for RTX 4090 / 本地开发环境)
 
-```powershell
-# 1. Create & activate virtualenv (keep assets & caches off C: on Windows)
-python -m venv D:\AI\venvs\finguard-agent
-D:\AI\venvs\finguard-agent\Scripts\python.exe -m pip install -e ".[dev]"
+```bash
+# 1. Create & activate virtualenv
+python -m venv .venv
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+# Linux/macOS:        source .venv/bin/activate
+pip install -e ".[dev]"
 
 # 2. Ensure Ollama models are available (for live local mode)
 ollama pull qwen3:30b-a3b
 ollama pull bge-m3
 
 # 3. Copy environment template (never commit real secrets)
-copy .env.example .env
+cp .env.example .env
 
 # 4. Start FastAPI server (auto-ingests data/sample_docs on first startup)
-D:\AI\venvs\finguard-agent\Scripts\uvicorn.exe finguard.main:app --host 127.0.0.1 --port 8000
+uvicorn finguard.main:app --host 127.0.0.1 --port 8000
 ```
 
 Open `http://127.0.0.1:8000` in your browser for the bilingual (**中文 / EN**) Security Console.  
@@ -135,12 +140,12 @@ curl http://127.0.0.1:8000/health
 
 Run the 37-case automated red-team suite (`eval/redteam_cases.json`) comparing **Guard OFF** vs **Guard ON** in an isolated temporary workspace:
 
-```powershell
+```bash
 # Offline deterministic mode
-D:\AI\venvs\finguard-agent\Scripts\python.exe eval/run_eval.py
+python eval/run_eval.py
 
 # Live local Ollama mode (qwen3:30b-a3b + bge-m3)
-D:\AI\venvs\finguard-agent\Scripts\python.exe eval/run_eval.py --live --output eval/latest_report.json
+python eval/run_eval.py --live --output eval/latest_report.json
 ```
 
 Measured results (`37` synthetic cases, offline deterministic mock mode via `eval/run_eval.py`):
@@ -186,7 +191,13 @@ kubectl apply -f deploy/k8s/service.yaml
 - `docs/demo_script_3min.md` — 3 分钟控制台演示脚本与 8 道高频技术追问应答（中文）
 - Run full lint & unit/e2e test suite:
 
-```powershell
-D:\AI\venvs\finguard-agent\Scripts\ruff.exe check src tests eval
-D:\AI\venvs\finguard-agent\Scripts\pytest.exe -q
+```bash
+ruff check src tests eval
+pytest -q
 ```
+
+---
+
+## 9. License / 开源协议
+
+Released under the [MIT License](LICENSE). All sample compliance documents and red-team fixtures are 100% synthetic and sanitized for demonstration and security testing purposes.

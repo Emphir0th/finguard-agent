@@ -8,6 +8,7 @@ data/qdrant/
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/*.log
 
 # Python caches & packaging
 __pycache__/

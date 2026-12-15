@@ -7,6 +7,7 @@ import math
 import re
 import unicodedata
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlparse
 
 import httpx
 
@@ -52,8 +53,10 @@ class OllamaEmbedder:
 
         endpoint = f"{self.base_url}/api/embed"
         payload = {"model": self.model, "input": texts}
+        host = (urlparse(self.base_url).hostname or "").lower()
+        trust_env = host not in {"localhost", "127.0.0.1", "::1"}
         try:
-            with httpx.Client(timeout=self.timeout) as client:
+            with httpx.Client(timeout=self.timeout, trust_env=trust_env) as client:
                 response = client.post(endpoint, json=payload)
                 response.raise_for_status()
         except httpx.TimeoutException as exc:
